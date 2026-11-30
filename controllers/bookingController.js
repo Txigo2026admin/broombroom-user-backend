@@ -122,7 +122,16 @@ exports.createBooking = async (req, res) => {
     });
 }
         if (!bookingData.serviceType) bookingData.serviceType = 'Outstation oneway';
-        if (!bookingData.state) bookingData.state = 'null';
+        if (!bookingData.state || bookingData.state === 'null') {
+            bookingData.state = '';
+        }
+        // Extract 6-digit Indian pincode from pickupAddress if not explicitly provided
+        if (!bookingData.pincode && bookingData.pickupAddress) {
+            const pinMatch = String(bookingData.pickupAddress).match(/\b([1-9][0-9]{5})\b/);
+            if (pinMatch) {
+                bookingData.pincode = pinMatch[1];
+            }
+        }
         if (!bookingData.pickupDate) bookingData.pickupDate = new Date().toISOString().split('T')[0];
         if (!bookingData.pickupTime) bookingData.pickupTime = '10:00 AM';
         if (!bookingData.vehicleCategory) bookingData.vehicleCategory = 'Sedan';
@@ -243,7 +252,7 @@ exports.createBooking = async (req, res) => {
 
         // Auto-sync booking to Vendor Portal & Database Pincode-Wise & Plan-Wise
         try {
-            await syncToVendorOrders(req.body, req.headers);
+            await syncToVendorOrders(bookingData, req.headers);
         } catch (vendorSyncErr) {
             console.warn('[VENDOR SYNC EXCEPTION NOTICE]:', vendorSyncErr.message);
         }

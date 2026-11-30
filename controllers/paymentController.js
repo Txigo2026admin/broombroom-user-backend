@@ -100,17 +100,22 @@ exports.createPaymentOrder = async (req, res) => {
         // ----------------------------------------------------
         // Advance amount (customer pays rideAdvance = advance + 5% + 3% GST charges)
         // ----------------------------------------------------
+            let amount = Number(booking.rideAdvance || 0);
 
-        let amount = Number(booking.rideAdvance || 0);
+            if (!amount || amount <= 0) {
+                const adv = Number(booking.advance || 0);
 
-        if (!amount || amount <= 0) {
-            const adv = Number(booking.advance || 0);
-            if (adv > 0) {
-                amount = Number((adv + (adv * 0.05) + (adv * 0.03)).toFixed(2));
-            } else {
-                amount = Number(booking.fare ? (booking.fare * 0.25).toFixed(2) : 100);
+                if (adv > 0) {
+                    amount = Number((adv + (adv * 0.05) + (adv * 0.03)).toFixed(2));
+                }
             }
-        }
+
+            if (amount <= 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Valid advance amount is not available for this booking'
+                });
+            }
 
         // ----------------------------------------------------
         // Cashfree credentials
@@ -178,20 +183,20 @@ exports.createPaymentOrder = async (req, res) => {
                     const parsed = new URL(origin);
                     returnUrl = parsed.origin;
                 } catch (e) {
-                    returnUrl = 'http://localhost:3000';
+                    returnUrl = 'https://www.broomboomcabs.com';
                 }
             } else {
-                returnUrl = 'http://localhost:3000';
+                returnUrl = 'https://www.broomboomcabs.com';
             }
         }
 
         const baseUrlWithoutSlash = returnUrl.replace(/\/+$/, '');
         let targetReturnUrl = '';
         if (baseUrlWithoutSlash.includes('{order_id}')) {
-            targetReturnUrl = baseUrlWithoutSlash.replace('{booking_id}', booking.bookingId);
+            targetReturnUrl = baseUrlWithoutSlash.replace('{order_id}', cashfreeOrderId);
         } else {
             const separator = baseUrlWithoutSlash.includes('?') ? '&' : '?';
-            targetReturnUrl = `${baseUrlWithoutSlash}${separator}order_id={order_id}&booking_id=${booking.bookingId}`;
+            targetReturnUrl = `${baseUrlWithoutSlash}${separator}order_id=${cashfreeOrderId}&booking_id=${booking.bookingId}`;
         }
 
         // ----------------------------------------------------
