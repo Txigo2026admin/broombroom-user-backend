@@ -1,4 +1,6 @@
+const { Op } = require('sequelize');
 const City = require('../models/City');
+const CustomLocation = require('../models/CustomLocation');
 const redisService = require('./redisService');
 
 const getOsrmUrl = () => process.env.OSRM_API_URL || 'https://router.project-osrm.org';
@@ -436,9 +438,77 @@ async function getCoordinates(query) {
     return geoResult;
 }
 
+async function resolveCustomCoordinate(query) {
+    try {
+        await CustomLocation.ensureTable();
+        const clean = String(query || '').trim();
+        if (!clean) return null;
+
+        const normalized = clean.toLowerCase().replace(/\s+/g, ' ');
+        const primary = normalized.split(',')[0].trim();
+        const isPin = /^[1-9][0-9]{5}$/.test(clean);
+
+        let loc = null;
+        if (isPin) {
+            loc = await CustomLocation.findOne({
+                where: { status: { [Op.iLike]: 'Active' }, pincode: clean }
+            });
+        }
+
+        if (!loc) {
+            loc = await CustomLocation.findOne({
+                where: {
+                    status: { [Op.iLike]: 'Active' },
+                    [Op.or]: [
+                        { normalized_name: normalized },
+                        { city: { [Op.iLike]: clean } },
+                        { display_name: { [Op.iLike]: clean } }
+                    ]
+                }
+            });
+        }
+
+        if (!loc && primary.length > 1) {
+            loc = await CustomLocation.findOne({
+                where: {
+                    status: { [Op.iLike]: 'Active' },
+                    [Op.or]: [
+                        { normalized_name: primary },
+                        { city: { [Op.iLike]: primary } },
+                        { display_name: { [Op.iLike]: `%${primary}%` } }
+                    ]
+                }
+            });
+        }
+
+        if (loc && loc.latitude != null && loc.longitude != null) {
+            return {
+                lat: Number(loc.latitude),
+                lng: Number(loc.longitude),
+                displayName: loc.display_name || loc.city,
+                state: loc.state || '',
+                district: loc.district || '',
+                country: loc.country || 'India',
+                pincode: loc.pincode || '',
+                source: 'Custom'
+            };
+        }
+    } catch (err) {
+        console.warn('[MapService] Custom location lookup warning:', err.message);
+    }
+    return null;
+}
+
 async function _resolveCoordinates(cleanQuery) {
     const aliased = resolveAlias(cleanQuery);
     const effectiveQuery = aliased || cleanQuery;
+
+    // Stage 0: Custom Locations (above DB, OSM, and Google)
+    const customGeo = await resolveCustomCoordinate(effectiveQuery) ||
+        (aliased && aliased !== cleanQuery ? await resolveCustomCoordinate(cleanQuery) : null);
+    if (customGeo && customGeo.lat != null && customGeo.lng != null) {
+        return customGeo;
+    }
 
     // Stage 1: Database lookup first
     try {
@@ -660,6 +730,52 @@ async function searchLocations(query) {
         if (normName) seenNames.add(normName);
         results.push(item);
         return true;
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // STAGE 0: Collect matching places from Custom Locations (above DB, OSM, Google)
+    // ─────────────────────────────────────────────────────────────
+    try {
+        await CustomLocation.ensureTable();
+        const normalized = cleanQuery.toLowerCase().replace(/\s+/g, ' ');
+        const term = `%${normalized}%`;
+        const customRows = await CustomLocation.findAll({
+            where: {
+                status: { [Op.iLike]: 'Active' },
+                [Op.or]: [
+                    { normalized_name: { [Op.iLike]: term } },
+                    { city: { [Op.iLike]: term } },
+                    { district: { [Op.iLike]: term } },
+                    { state: { [Op.iLike]: term } },
+                    { display_name: { [Op.iLike]: term } },
+                    { pincode: { [Op.iLike]: term } }
+                ]
+            },
+            order: [['city', 'ASC']],
+            limit: 15
+        });
+
+        for (const loc of customRows) {
+            addResult({
+                id: loc.id,
+                name: loc.city,
+                city: loc.city,
+                district: loc.district || '',
+                displayName: loc.display_name || loc.city,
+                lat: String(loc.latitude),
+                lon: String(loc.longitude),
+                latitude: Number(loc.latitude),
+                longitude: Number(loc.longitude),
+                state: loc.state || '',
+                country: loc.country || 'India',
+                pincode: loc.pincode || '',
+                placeId: loc.id,
+                source: 'Custom',
+                provider: 'custom'
+            });
+        }
+    } catch (customErr) {
+        console.warn('[MapService] Custom locations search error:', customErr.message);
     }
 
     // ─────────────────────────────────────────────────────────────

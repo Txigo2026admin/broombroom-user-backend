@@ -60,6 +60,26 @@ const connectDB = async () => {
                     ADD COLUMN IF NOT EXISTS "isAdvancedPayment" VARCHAR(20) DEFAULT 'No',
                     ADD COLUMN IF NOT EXISTS "exclusions" JSONB DEFAULT '[]'::jsonb;
                 `);
+                await sequelize.query(`
+                    CREATE TABLE IF NOT EXISTS custom_locations (
+                        id UUID PRIMARY KEY,
+                        city VARCHAR(255) NOT NULL,
+                        district VARCHAR(255),
+                        state VARCHAR(255),
+                        country VARCHAR(255) DEFAULT 'India',
+                        latitude DOUBLE PRECISION NOT NULL,
+                        longitude DOUBLE PRECISION NOT NULL,
+                        pincode VARCHAR(20),
+                        normalized_name VARCHAR(255),
+                        display_name VARCHAR(500) NOT NULL,
+                        status VARCHAR(50) DEFAULT 'Active',
+                        created_at TIMESTAMPTZ DEFAULT NOW(),
+                        updated_at TIMESTAMPTZ DEFAULT NOW()
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_custom_locations_normalized_name ON custom_locations (normalized_name);
+                    CREATE INDEX IF NOT EXISTS idx_custom_locations_pincode ON custom_locations (pincode);
+                    CREATE INDEX IF NOT EXISTS idx_custom_locations_status ON custom_locations (status);
+                `);
             } catch (migErr) {
                 console.warn('Booking column auto-migration notice:', migErr.message);
             }

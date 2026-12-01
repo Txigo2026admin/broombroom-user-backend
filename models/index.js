@@ -7,6 +7,7 @@ const StatePricing = require('./StatePricing');
 const RoutePricing = require('./RoutePricing');
 const RentalPackage = require('./RentalPackage');
 const City = require('./City');
+const CustomLocation = require('./CustomLocation');
 const Airport = require('./Airport');
 const AirportPricing = require('./AirportPricing');
 const Admin = require('./Admin');
@@ -24,6 +25,7 @@ module.exports = {
     RoutePricing,
     RentalPackage,
     City,
+    CustomLocation,
     Airport,
     AirportPricing,
     CareerLead,
