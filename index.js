@@ -36,6 +36,7 @@ app.use('/api/addons', require('./routes/addonRoutes'));
 app.use('/api/careers', require('./routes/careerRoutes'));
 app.use('/api/booking-leads', require('./routes/bookingLeadRoutes'));
 app.use('/api/cities', require('./routes/cityRoutes'));
+app.use('/api/custom-locations', require('./routes/customLocationRoutes'));
 app.use('/api/airports', require('./routes/airportRoutes'));
 app.use('/api/payment', require('./routes/paymentRoutes'));
 app.get('/', (req, res) => {
