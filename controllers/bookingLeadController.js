@@ -248,8 +248,6 @@ exports.getBookingLeads = async (req, res) => {
                 ['searchedAt', orderDirection],
                 ['createdAt', orderDirection]
             ],
-            limit: pageSize,
-            offset: offset
         });
 
         return res.status(200).json({
