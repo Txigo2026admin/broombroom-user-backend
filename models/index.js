@@ -13,6 +13,8 @@ const AirportPricing = require('./AirportPricing');
 const Admin = require('./Admin');
 const CareerLead = require('./CareerLead');
 const BookingLead = require('./BookingLead');
+const Wallet = require('./Wallet');
+const WalletTransaction = require('./WalletTransaction');
 
 module.exports = {
     Admin,
@@ -29,5 +31,7 @@ module.exports = {
     Airport,
     AirportPricing,
     CareerLead,
-    BookingLead
+    BookingLead,
+    Wallet,
+    WalletTransaction
 };

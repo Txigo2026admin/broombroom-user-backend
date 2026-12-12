@@ -25,6 +25,19 @@ const {
     updateReviewAdmin,
     deleteReviewAdmin
 } = require('../controllers/reviewController');
+const {
+    getAdminWallets,
+    getAdminWalletTransactions,
+    adjustWalletAdmin,
+    updateWalletAdmin,
+    toggleWalletStatusAdmin
+} = require('../controllers/walletController');
+const {
+    getNotifications,
+    createNotification,
+    updateNotification,
+    deleteNotification
+} = require('../controllers/notificationController');
 
 // Public route with rate limiting & brute-force lockout
 router.post('/login', adminLoginRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 15 }), adminLogin);
@@ -43,6 +56,21 @@ router.get('/reviews', getReviews);
 router.patch('/reviews/:id', updateReviewAdmin);
 router.put('/reviews/:id', updateReviewAdmin);
 router.delete('/reviews/:id', deleteReviewAdmin);
+
+// Admin Wallet Management Endpoints
+router.get('/wallets', getAdminWallets);
+router.get('/wallet-transactions', getAdminWalletTransactions);
+router.post('/wallets/adjust', adjustWalletAdmin);
+router.patch('/wallets/:id', updateWalletAdmin);
+router.put('/wallets/:id', updateWalletAdmin);
+router.patch('/wallets/:id/status', toggleWalletStatusAdmin);
+
+// Admin Notification Management Endpoints
+router.get('/notifications', getNotifications);
+router.post('/notifications', createNotification);
+router.patch('/notifications/:id', updateNotification);
+router.put('/notifications/:id', updateNotification);
+router.delete('/notifications/:id', deleteNotification);
 
 // Protected routes (requires valid admin JWT)
 router.get('/me', protectAdmin, getAdminProfile);

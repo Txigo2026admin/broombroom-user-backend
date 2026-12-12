@@ -40,6 +40,8 @@ app.use('/api/custom-locations', require('./routes/customLocationRoutes'));
 app.use('/api/airports', require('./routes/airportRoutes'));
 app.use('/api/payment', require('./routes/paymentRoutes'));
 app.use('/api/reviews', require('./routes/reviewRoutes'));
+app.use('/api/wallet', require('./routes/walletRoutes'));
+app.use('/api/notifications', require('./routes/notificationRoutes'));
 app.get('/', (req, res) => {
     res.send('Broom Boom Cabs User Backend API is running...');
 });
