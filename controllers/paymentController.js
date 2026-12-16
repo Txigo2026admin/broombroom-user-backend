@@ -519,9 +519,20 @@ exports.checkPaymentStatus = async (req, res) => {
                 0
             );
 
-            // Due fare is fare minus base advance (payable to driver)
+            // Full payment check: rely on dueFare === 0, searchDetails.paymentOption === 'full', or paidAmount >= fare
+            // (Do NOT check booking.isAdvancedPayment === 'no' because unpaid advance bookings default to 'No')
+            const searchPaymentOption = String(
+                (booking.searchDetails && booking.searchDetails.paymentOption) || ''
+            ).trim().toLowerCase();
+            const isFullPaymentBooking =
+                searchPaymentOption === 'full' ||
+                (booking.dueFare !== null && booking.dueFare !== undefined && Number(booking.dueFare) === 0 && Number(booking.fare || 0) > 0) ||
+                (Number(booking.fare || 0) > 0 && paidAmount >= Number(booking.fare || 0));
+
             const baseAdvance = Number(booking.advance || 0);
-            const dueFare = Math.max(0, Number(booking.fare) - (baseAdvance > 0 ? baseAdvance : paidAmount));
+            const dueFare = isFullPaymentBooking
+                ? 0
+                : Math.max(0, Number(booking.fare) - (baseAdvance > 0 ? baseAdvance : paidAmount));
             const paymentMethod = (successfulPayment && (successfulPayment.payment_group || successfulPayment.payment_method)) || 'Cashfree';
 
             await booking.update({
@@ -531,7 +542,7 @@ exports.checkPaymentStatus = async (req, res) => {
                 paymentDate: new Date(),
                 status: 'Confirmed',
                 dueFare: dueFare,
-                isAdvancedPayment: 'Yes',
+                isAdvancedPayment: isFullPaymentBooking ? 'No' : 'Yes',
                 companyShare: paidAmount,
                 driverShare: dueFare
             });
