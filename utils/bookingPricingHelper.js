@@ -235,11 +235,19 @@ function calculateBookingCommercials(data = {}) {
         advance = Math.round(fare * 0.20);
     }
 
-    // 3. Ride Advance: advance + 5% service charges + 3% GST charges
-    // Total charges = 8% on advance (5% platform/convenience fee + 3% GST charges)
-    const calculatedRideAdvance = advance > 0
-        ? Number((advance + (advance * 0.05) + (advance * 0.03)).toFixed(2))
-        : 0;
+    // 3. Ride Advance:
+    // - Full payment: full amount + 5% + 3% charges (or provided rideAdvance)
+    // - Advance payment: advance + 5% service charges + 3% GST charges
+    const searchPaymentOption = String(
+        (data.searchDetails && data.searchDetails.paymentOption) || data.paymentOption || ''
+    ).trim().toLowerCase();
+    const isFullPaymentBooking =
+        searchPaymentOption === 'full' ||
+        (data.dueFare !== undefined && data.dueFare !== null && Number(data.dueFare) === 0 && fare > 0);
+
+    const calculatedRideAdvance = isFullPaymentBooking
+        ? (fare > 0 ? Number((fare + (fare * 0.05) + (fare * 0.03)).toFixed(2)) : 0)
+        : (advance > 0 ? Number((advance + (advance * 0.05) + (advance * 0.03)).toFixed(2)) : 0);
     const rideAdvance = isBookAtZero
         ? 0
         : ((data.rideAdvance !== undefined && data.rideAdvance !== null && !isNaN(Number(data.rideAdvance)) && Number(data.rideAdvance) > 0)
