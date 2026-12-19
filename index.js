@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const connectDB = require('./config/db');
+const { RESUME_UPLOAD_DIR } = require('./controllers/careerController');
 
 const app = express();
 
@@ -14,6 +15,9 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 app.use(express.json());
+
+// Serve uploaded candidate CVs/resumes
+app.use('/uploads/resumes', express.static(RESUME_UPLOAD_DIR));
 
 // Ensure DB is connected before handling any request
 app.use(async (req, res, next) => {

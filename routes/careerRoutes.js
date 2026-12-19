@@ -5,13 +5,18 @@ const {
     createCareerLead,
     getCareerLeadById,
     updateCareerLead,
-    deleteCareerLead
+    deleteCareerLead,
+    uploadResume,
+    downloadCareerResume,
 } = require('../controllers/careerController');
 
 // Public route for candidates to submit applications & Admin to get list
 router.route('/')
     .get(getCareerLeads)
-    .post(createCareerLead);
+    .post(uploadResume, createCareerLead);
+
+// Download CV/resume (append ?inline=1 to preview in a browser tab)
+router.get('/:id/resume', downloadCareerResume);
 
 router.route('/:id')
     .get(getCareerLeadById)

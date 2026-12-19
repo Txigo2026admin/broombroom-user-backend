@@ -99,8 +99,8 @@ exports.createPaymentOrder = async (req, res) => {
 
         // ----------------------------------------------------
         // Payable amount:
-        // - Full payment: full amount + 5% + 3% charges (never fall back to advance * 1.08)
-        // - Advance payment: rideAdvance = advance + 5% + 3% charges
+        // Frontend already includes 5% GST + 3% gateway charges in `amount` / `rideAdvance`.
+        // Use the exact frontend/stored amount without adding 5% + 3% again.
         // ----------------------------------------------------
         const reqPaymentOption = String((req.body && req.body.paymentOption) || '').trim().toLowerCase();
         const searchPaymentOption = String(
@@ -112,36 +112,18 @@ exports.createPaymentOrder = async (req, res) => {
             searchPaymentOption === 'full' ||
             (booking.dueFare !== null && booking.dueFare !== undefined && Number(booking.dueFare) === 0 && bookingFare > 0);
 
+        const reqAmount = Number((req.body && req.body.amount) || 0);
+        const storedRideAdvance = Number(booking.rideAdvance || 0);
+
         let amount = 0;
-
-        if (isFullPaymentBooking) {
-            const reqAmount = Number((req.body && req.body.amount) || 0);
-            const storedRideAdvance = Number(booking.rideAdvance || 0);
-            const baseFullAmount = Number(
-                (booking.searchDetails && booking.searchDetails.baseFare) || 0
-            ) + Number(
-                (booking.searchDetails && booking.searchDetails.addonsTotal) || 0
-            );
-
-            if (reqAmount > 0 && reqAmount >= Math.max(bookingFare, baseFullAmount)) {
-                amount = Number(reqAmount.toFixed(2));
-            } else if (storedRideAdvance > 0 && storedRideAdvance >= Math.max(bookingFare, baseFullAmount)) {
-                amount = Number(storedRideAdvance.toFixed(2));
-            } else if (baseFullAmount > 0) {
-                amount = Number((baseFullAmount + (baseFullAmount * 0.05) + (baseFullAmount * 0.03)).toFixed(2));
-            } else if (bookingFare > 0) {
-                amount = Number((bookingFare + (bookingFare * 0.05) + (bookingFare * 0.03)).toFixed(2));
-            }
-        } else {
-            amount = Number(booking.rideAdvance || 0);
-
-            if (!amount || amount <= 0) {
-                const adv = Number(booking.advance || 0);
-
-                if (adv > 0) {
-                    amount = Number((adv + (adv * 0.05) + (adv * 0.03)).toFixed(2));
-                }
-            }
+        if (reqAmount > 0) {
+            amount = Number(reqAmount.toFixed(2));
+        } else if (storedRideAdvance > 0) {
+            amount = Number(storedRideAdvance.toFixed(2));
+        } else if (isFullPaymentBooking && bookingFare > 0) {
+            amount = Number(bookingFare.toFixed(2));
+        } else if (Number(booking.advance || 0) > 0) {
+            amount = Number(Number(booking.advance).toFixed(2));
         }
 
         if (amount <= 0) {
