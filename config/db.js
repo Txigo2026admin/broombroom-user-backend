@@ -80,6 +80,21 @@ const connectDB = async () => {
                     CREATE INDEX IF NOT EXISTS idx_custom_locations_pincode ON custom_locations (pincode);
                     CREATE INDEX IF NOT EXISTS idx_custom_locations_status ON custom_locations (status);
                 `);
+                await sequelize.query(`
+                    CREATE TABLE IF NOT EXISTS device_tokens (
+                        id UUID PRIMARY KEY,
+                        "userId" VARCHAR(255),
+                        phone VARCHAR(255),
+                        email VARCHAR(255),
+                        token TEXT NOT NULL UNIQUE,
+                        platform VARCHAR(50) NOT NULL DEFAULT 'android',
+                        "isActive" BOOLEAN NOT NULL DEFAULT true,
+                        "lastSeenAt" TIMESTAMPTZ,
+                        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_device_tokens_phone ON device_tokens (phone);
+                `);
             } catch (migErr) {
                 console.warn('Booking column auto-migration notice:', migErr.message);
             }

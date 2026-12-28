@@ -1,5 +1,7 @@
 const { Op } = require('sequelize');
 const Booking = require('../models/Booking');
+const { syncToVendorOrders } = require('../services/vendorDispatchBridge');
+const pushNotificationService = require('../services/pushNotificationService');
 
 /**
  * @desc    Get all bookings with full details from the bookings table for Admin
@@ -162,6 +164,12 @@ exports.createBookingAdmin = async (req, res) => {
         }
 
         const newBooking = await Booking.create(data);
+        try {
+            const bookingJson = typeof newBooking.toJSON === 'function' ? newBooking.toJSON() : newBooking;
+            await syncToVendorOrders(bookingJson, req.headers);
+        } catch (syncErr) {
+            console.warn('[Admin Bookings API] Vendor sync notice:', syncErr.message);
+        }
         return res.status(201).json(newBooking);
     } catch (error) {
         console.error('[Admin Bookings API] Create booking error:', error);
@@ -214,6 +222,7 @@ exports.updateBookingAdmin = async (req, res) => {
         }
 
         // If status changed, record in timeline
+        const previousStatus = booking.status;
         if (updates.status && updates.status !== booking.status) {
             const currentTimeline = Array.isArray(booking.timeline) ? [...booking.timeline] : [];
             currentTimeline.push({
@@ -226,6 +235,19 @@ exports.updateBookingAdmin = async (req, res) => {
 
         // Apply updates
         await booking.update(updates);
+
+        if (updates.status && updates.status !== previousStatus && booking.customerMobile) {
+            pushNotificationService.createAndDispatchNotification({
+                title: `Booking ${updates.status}`,
+                message: `Your ride ${booking.bookingId || ''} is now ${updates.status}.`,
+                type: 'booking',
+                screen: 'bookings',
+                bookingId: booking.bookingId || booking.id,
+                targetPhone: booking.customerMobile,
+                targetEmail: booking.customerEmail,
+                createdBy: 'Admin'
+            }).catch(() => {});
+        }
 
         return res.status(200).json(booking);
     } catch (error) {
@@ -321,6 +343,19 @@ exports.allocatePilotAdmin = async (req, res) => {
             status: 'Confirmed',
             timeline: currentTimeline
         });
+
+        if (booking.customerMobile) {
+            pushNotificationService.createAndDispatchNotification({
+                title: 'Driver Assigned for Your Ride',
+                message: `${resolvedDriverName}${resolvedCarNo ? ` (${resolvedCarNo})` : ''} is assigned for booking ${booking.bookingId || ''}.`,
+                type: 'booking',
+                screen: 'bookings',
+                bookingId: booking.bookingId || booking.id,
+                targetPhone: booking.customerMobile,
+                targetEmail: booking.customerEmail,
+                createdBy: 'Dispatch'
+            }).catch(() => {});
+        }
 
         return res.status(200).json(booking);
     } catch (error) {

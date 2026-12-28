@@ -248,8 +248,23 @@ function classifyBookingPlan(data) {
   };
 }
 
+function isAdminDirectSource(source) {
+  const s = String(source || '').trim().toLowerCase();
+  return (
+    s === 'admin' ||
+    s === 'admin direct' ||
+    s === 'admin portal' ||
+    s === 'user_app_admin' ||
+    s === 'admin_dispatch' ||
+    s === 'admin manual' ||
+    s.startsWith('admin ')
+  );
+}
+
 /**
  * Syncs incoming booking to the BroomBoom Vendor Dispatch System
+ * - BroomBoom App / BroomBoom Web: auto-dispatches normally (manualVendorOnly=false, adminApproved=true)
+ * - Admin Direct: only visible to Vendor Dashboard if vendor(s) are explicitly allocated
  */
 async function syncToVendorOrders(bookingBody, headers = {}) {
   const pickup = bookingBody.pickupAddress || bookingBody.pickup || '';
@@ -273,13 +288,35 @@ async function syncToVendorOrders(bookingBody, headers = {}) {
 
   const totalFare = Number(bookingBody.fare) || Number(bookingBody.totalFare) || 500;
   const commissionRate = classification.commissionRate;
-  const vendorPayout = Math.round(totalFare * (1 - commissionRate / 100));
+  const vendorPayout =
+    bookingBody.driverShare !== undefined && Number(bookingBody.driverShare) > 0
+      ? Math.round(Number(bookingBody.driverShare))
+      : Math.round(totalFare * (1 - commissionRate / 100));
 
   const sourceHeader = headers['user-agent'] || '';
   const isDart = sourceHeader.toLowerCase().includes('dart') || sourceHeader.toLowerCase().includes('flutter');
   const source = bookingBody.source || (isDart ? 'broomboom app' : 'broomboomweb_page');
 
+  const adminDirect = isAdminDirectSource(source) || Boolean(bookingBody.manualVendorOnly);
+  const pilotsArr = Array.isArray(bookingBody.eligiblePilots) ? bookingBody.eligiblePilots : [];
+  const normalizeMob10 = (m) => {
+    const d = String(m || '').replace(/\D/g, '');
+    return d.length > 10 ? d.slice(-10) : d;
+  };
+  const explicitIds = Array.from(new Set([
+    ...(Array.isArray(bookingBody.allocatedVendorIds) ? bookingBody.allocatedVendorIds : []),
+    ...pilotsArr.flatMap((p) => [p?.applicationId, p?.vendorId, p?.id]),
+    ...(bookingBody.vendorId ? [bookingBody.vendorId] : []),
+  ].map((v) => String(v || '').trim()).filter(Boolean)));
+  const explicitMobiles = Array.from(new Set([
+    ...(Array.isArray(bookingBody.allocatedVendorMobiles) ? bookingBody.allocatedVendorMobiles : []),
+    ...pilotsArr.map((p) => p?.mobile || p?.phone),
+  ].map((m) => normalizeMob10(m)).filter(Boolean)));
+  const allocatedAll = Boolean(bookingBody.allocatedAll || bookingBody.searchDetails?.allocatedAll);
+  const hasExplicitAllocation = allocatedAll || explicitIds.length > 0 || explicitMobiles.length > 0 || Boolean(bookingBody.customVendorId);
+
   const vendorPayload = {
+    bookingId: bookingBody.bookingId || bookingBody.booking_id || undefined,
     passengerName: bookingBody.customerName || bookingBody.passengerName || 'Traveller',
     passengerPhone: bookingBody.customerMobile || bookingBody.passengerPhone || '',
     passengerRating: 4.9,
@@ -292,6 +329,30 @@ async function syncToVendorOrders(bookingBody, headers = {}) {
     distance: bookingBody.distance || '14.5 km',
     duration: bookingBody.duration || '28 mins',
     vehicleCategory: bookingBody.vehicleCategory || 'Sedan (Swift Dzire / Etios)',
+    serviceType: bookingBody.serviceType || undefined,
+    wayType: bookingBody.wayType || undefined,
+    seater: bookingBody.seater || undefined,
+    acType: bookingBody.acType || undefined,
+    addons: bookingBody.addons || undefined,
+    petFriendly: bookingBody.petFriendly ?? false,
+    petCount: bookingBody.petCount ?? 0,
+    pickupDate: bookingBody.pickupDate || undefined,
+    pickupTime: bookingBody.pickupTime || undefined,
+    returnDate: bookingBody.returnDate || undefined,
+    returnTime: bookingBody.returnTime || undefined,
+    extraKm: bookingBody.extraKm || undefined,
+    extraHour: bookingBody.extraHour || undefined,
+    waitingCharges: bookingBody.waitingCharges || undefined,
+    nightAllowance: bookingBody.nightAllowance || undefined,
+    tollTax: bookingBody.tollTax || undefined,
+    exclusions: Array.isArray(bookingBody.exclusions) ? bookingBody.exclusions : undefined,
+    advance: bookingBody.advance ?? undefined,
+    rideAdvance: bookingBody.rideAdvance ?? undefined,
+    dueFare: bookingBody.dueFare ?? undefined,
+    paidAmount: bookingBody.paidAmount ?? undefined,
+    companyShare: bookingBody.companyShare ?? undefined,
+    driverShare: bookingBody.driverShare ?? undefined,
+    paymentStatus: bookingBody.paymentStatus || undefined,
     planTier: classification.planTier,
     bookingType: classification.bookingType,
     commissionRate: commissionRate,
@@ -299,6 +360,11 @@ async function syncToVendorOrders(bookingBody, headers = {}) {
     vendorPayout: vendorPayout,
     paymentMethod: bookingBody.paymentMethod || 'Online Paid (Cashfree UPI)',
     source: source,
+    manualVendorOnly: adminDirect,
+    adminApproved: adminDirect ? hasExplicitAllocation : true,
+    allocatedAll,
+    allocatedVendorIds: explicitIds,
+    allocatedVendorMobiles: explicitMobiles,
     notes: `Customer booking from ${source} for PIN ${pickupPincode} (${classification.planTier.toUpperCase()} Partner - ${classification.bookingType})`,
   };
 
@@ -329,33 +395,50 @@ async function syncToVendorOrders(bookingBody, headers = {}) {
   try {
     const pool = getVendorPool();
 
-    // Query nearest vendor matching planTier and pincode
-    const vendorQuery = `
-      SELECT id, vendor_name, vendor_mobile, city,
-        CASE 
-          WHEN city ILIKE '%singur%' THEN '712124'
-          ELSE '700001'
-        END AS pincode
-      FROM vendor_subscriptions
-      WHERE plan_tier = $1 AND status = 'active'
-      ORDER BY 
-        CASE 
-          WHEN city ILIKE '%singur%' AND $2 = '712124' THEN 100
-          ELSE 10
-        END DESC
-      LIMIT 1;
-    `;
+    let assignedVendorId = null;
+    let assignedVendorName = null;
+    let assignedVendorMobile = null;
+    let assignedVendorPincode = pickupPincode;
 
-    const vResult = await pool.query(vendorQuery, [classification.planTier, pickupPincode]);
-    const matchedVendor = vResult.rows[0] || null;
+    if (!adminDirect) {
+      // Query nearest vendor matching planTier and pincode (ONLY for Web/App auto-dispatch)
+      const vendorQuery = `
+        SELECT id, application_id, vendor_name, vendor_mobile, city,
+          CASE 
+            WHEN city ILIKE '%singur%' THEN '712124'
+            ELSE '700001'
+          END AS pincode
+        FROM vendor_subscriptions
+        WHERE plan_tier = $1 AND status = 'active'
+        ORDER BY 
+          CASE 
+            WHEN city ILIKE '%singur%' AND $2 = '712124' THEN 100
+            ELSE 10
+          END DESC
+        LIMIT 1;
+      `;
 
-    const assignedVendorId = matchedVendor ? (matchedVendor.application_id || matchedVendor.id) : null;
-    const assignedVendorName = matchedVendor ? matchedVendor.vendor_name : 'Valued Territory Partner';
-    const assignedVendorMobile = matchedVendor ? matchedVendor.vendor_mobile : null;
-    const assignedVendorPincode = matchedVendor ? matchedVendor.pincode : pickupPincode;
+      const vResult = await pool.query(vendorQuery, [classification.planTier, pickupPincode]);
+      const matchedVendor = vResult.rows[0] || null;
 
-    const bookingId = `BB-ORD-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
+      assignedVendorId = matchedVendor ? (matchedVendor.application_id || matchedVendor.id) : null;
+      assignedVendorName = matchedVendor ? matchedVendor.vendor_name : 'Valued Territory Partner';
+      assignedVendorMobile = matchedVendor ? matchedVendor.vendor_mobile : null;
+      assignedVendorPincode = matchedVendor ? matchedVendor.pincode : pickupPincode;
+    }
+
+    const bookingId =
+      vendorPayload.bookingId ||
+      `BB-ORD-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
     const id = `ord_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+    const fallbackApproved = adminDirect ? hasExplicitAllocation : true;
+    const fallbackStatus = adminDirect && !hasExplicitAllocation ? 'pending_admin_dispatch' : 'incoming';
+    const fallbackDispatchTime = adminDirect
+      ? hasExplicitAllocation
+        ? 'Admin manual dispatch (45s left to accept)'
+        : 'Admin booking • Awaiting manual vendor allocation'
+      : 'Just now (45s left to accept)';
 
     const insertSql = `
       INSERT INTO booking_orders (
@@ -365,6 +448,8 @@ async function syncToVendorOrders(bookingBody, headers = {}) {
         commission_rate, payment_method, source, status, assigned_vendor_id,
         assigned_vendor_name, assigned_vendor_mobile, assigned_vendor_pincode,
         rejected_vendor_ids, admin_approved, dispatch_time, notes,
+        pickup_date, pickup_time, return_date, return_time, driver_share,
+        allocated_vendor_ids, allocated_vendor_mobiles, allocated_all, manual_vendor_only,
         created_at, updated_at
       ) VALUES (
         $1, $2, $3, $4, $5,
@@ -373,6 +458,8 @@ async function syncToVendorOrders(bookingBody, headers = {}) {
         $19, $20, $21, $22, $23,
         $24, $25, $26,
         $27, $28, $29, $30,
+        $31, $32, $33, $34, $35,
+        $36, $37, $38, $39,
         NOW(), NOW()
       ) RETURNING *;
     `;
@@ -399,15 +486,24 @@ async function syncToVendorOrders(bookingBody, headers = {}) {
       vendorPayload.commissionRate,
       vendorPayload.paymentMethod,
       vendorPayload.source,
-      'incoming',
+      fallbackStatus,
       assignedVendorId,
       assignedVendorName,
       assignedVendorMobile,
       assignedVendorPincode,
       [],
-      true,
-      'Just now (45s left to accept)',
+      fallbackApproved,
+      fallbackDispatchTime,
       vendorPayload.notes,
+      vendorPayload.pickupDate || null,
+      vendorPayload.pickupTime || null,
+      vendorPayload.returnDate || null,
+      vendorPayload.returnTime || null,
+      vendorPayload.vendorPayout,
+      explicitIds,
+      explicitMobiles,
+      allocatedAll,
+      adminDirect,
     ];
 
     const insertRes = await pool.query(insertSql, values);

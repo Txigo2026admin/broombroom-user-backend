@@ -252,7 +252,8 @@ exports.createBooking = async (req, res) => {
 
         // Auto-sync booking to Vendor Portal & Database Pincode-Wise & Plan-Wise
         try {
-            await syncToVendorOrders(bookingData, req.headers);
+            const bookingJson = booking && typeof booking.toJSON === 'function' ? booking.toJSON() : booking;
+            await syncToVendorOrders({ ...bookingData, ...(bookingJson || {}) }, req.headers);
         } catch (vendorSyncErr) {
             console.warn('[VENDOR SYNC EXCEPTION NOTICE]:', vendorSyncErr.message);
         }

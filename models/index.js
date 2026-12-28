@@ -13,6 +13,9 @@ const AirportPricing = require('./AirportPricing');
 const Admin = require('./Admin');
 const CareerLead = require('./CareerLead');
 const BookingLead = require('./BookingLead');
+const Notification = require('./Notification');
+const BannerPackage = require('./BannerPackage');
+const DeviceToken = require('./DeviceToken');
 
 module.exports = {
     Admin,
@@ -29,5 +32,8 @@ module.exports = {
     Airport,
     AirportPricing,
     CareerLead,
-    BookingLead
+    BookingLead,
+    Notification,
+    BannerPackage,
+    DeviceToken
 };

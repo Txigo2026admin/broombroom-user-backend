@@ -25,6 +25,18 @@ const {
     updateReviewAdmin,
     deleteReviewAdmin
 } = require('../controllers/reviewController');
+const {
+    getAllNotificationsAdmin,
+    createNotification,
+    updateNotification,
+    deleteNotification
+} = require('../controllers/notificationController');
+const {
+    getAllPackagesAdmin,
+    createPackage,
+    updatePackage,
+    deletePackage
+} = require('../controllers/packageController');
 
 // Public route with rate limiting & brute-force lockout
 router.post('/login', adminLoginRateLimiter({ windowMs: 15 * 60 * 1000, maxAttempts: 15 }), adminLogin);
@@ -43,6 +55,20 @@ router.get('/reviews', getReviews);
 router.patch('/reviews/:id', updateReviewAdmin);
 router.put('/reviews/:id', updateReviewAdmin);
 router.delete('/reviews/:id', deleteReviewAdmin);
+
+// Admin Notification Management Endpoints
+router.get('/notifications', getAllNotificationsAdmin);
+router.post('/notifications', createNotification);
+router.patch('/notifications/:id', updateNotification);
+router.put('/notifications/:id', updateNotification);
+router.delete('/notifications/:id', deleteNotification);
+
+// Admin Banner Package Management Endpoints
+router.get('/packages', getAllPackagesAdmin);
+router.post('/packages', createPackage);
+router.patch('/packages/:id', updatePackage);
+router.put('/packages/:id', updatePackage);
+router.delete('/packages/:id', deletePackage);
 
 // Protected routes (requires valid admin JWT)
 router.get('/me', protectAdmin, getAdminProfile);

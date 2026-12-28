@@ -257,3 +257,18 @@ model custom_locations {
   @@index([pincode], map: "idx_custom_locations_pincode")
   @@index([status], map: "idx_custom_locations_status")
 }
+
+model device_tokens {
+  id         String    @id @db.Uuid
+  userId     String?   @db.VarChar(255)
+  phone      String?   @db.VarChar(255)
+  email      String?   @db.VarChar(255)
+  token      String    @unique @db.Text
+  platform   String    @default("android") @db.VarChar(50)
+  isActive   Boolean   @default(true)
+  lastSeenAt DateTime? @db.TimestAMPTZ(6)
+  createdAt  DateTime  @default(now()) @db.TimestAMPTZ(6)
+  updatedAt  DateTime  @updatedAt @db.TimestAMPTZ(6)
+
+  @@index([phone], map: "idx_device_tokens_phone")
+}
