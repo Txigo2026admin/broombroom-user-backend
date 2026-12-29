@@ -3,93 +3,101 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { Op } = require('sequelize');
+
 const DeviceToken = require('../models/DeviceToken');
 const Notification = require('../models/Notification');
+const User = require('../models/User');
 
-let _tablesEnsured = false;
+let notificationTableReady = false;
 
 async function ensureTables() {
-    if (_tablesEnsured) return;
-    await DeviceToken.sync({ alter: false });
+    if (notificationTableReady) return;
+
+    // Do not sync DeviceToken: production already has this table.
     await Notification.sync({ alter: false });
-    _tablesEnsured = true;
+
+    notificationTableReady = true;
 }
 
-function normalizePhone(rawPhone) {
-    const raw = String(rawPhone || '').trim();
-    if (!raw) return '';
-    const digits = raw.replace(/\D/g, '');
-    if (!digits) return raw;
-    if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
-    if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
-    if (digits.length > 10 && digits.startsWith('91')) return digits.slice(-10);
+function normalizePhone(value) {
+    const digits = String(value || '').replace(/\D/g, '');
+
+    if (digits.length === 12 && digits.startsWith('91')) {
+        return digits.slice(2);
+    }
+
+    if (digits.length === 11 && digits.startsWith('0')) {
+        return digits.slice(1);
+    }
+
     return digits;
 }
 
-function buildPhoneVariants(rawPhone) {
-    const raw = String(rawPhone || '').trim();
-    const norm = normalizePhone(raw);
+function buildPhoneVariants(phone) {
+    const normalized = normalizePhone(phone);
     const variants = new Set();
 
-    if (raw) variants.add(raw);
+    if (normalized) {
+        variants.add(normalized);
 
-    if (norm) {
-        variants.add(norm);
-        if (norm.length === 10) {
-            variants.add(`91${norm}`);
-            variants.add(`+91${norm}`);
-            variants.add(`+91 ${norm}`);
+        if (normalized.length === 10) {
+            variants.add(`91${normalized}`);
+            variants.add(`+91${normalized}`);
+            variants.add(`+91 ${normalized}`);
         }
     }
 
-    return Array.from(variants);
+    if (phone) variants.add(String(phone).trim());
+
+    return [...variants];
 }
 
-let _cachedServiceAccount = null;
-let _cachedAccessToken = null;
-let _cachedTokenExpiry = 0;
+let cachedServiceAccount = null;
+let cachedAccessToken = null;
+let cachedTokenExpiry = 0;
 
 function loadServiceAccount() {
-    if (_cachedServiceAccount !== null) return _cachedServiceAccount;
+    if (cachedServiceAccount !== null) {
+        return cachedServiceAccount;
+    }
 
     try {
         if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
-            _cachedServiceAccount = JSON.parse(
+            cachedServiceAccount = JSON.parse(
                 process.env.FIREBASE_SERVICE_ACCOUNT_JSON
             );
-            return _cachedServiceAccount;
+
+            return cachedServiceAccount;
         }
 
-        const candidatePaths = [
+        const paths = [
             process.env.FIREBASE_SERVICE_ACCOUNT_PATH,
             path.join(__dirname, '..', 'config', 'firebase-service-account.json'),
             path.join(__dirname, '..', 'firebase-service-account.json')
         ].filter(Boolean);
 
-        for (const p of candidatePaths) {
-            if (fs.existsSync(p)) {
-                _cachedServiceAccount = JSON.parse(
-                    fs.readFileSync(p, 'utf8')
+        for (const filePath of paths) {
+            if (fs.existsSync(filePath)) {
+                cachedServiceAccount = JSON.parse(
+                    fs.readFileSync(filePath, 'utf8')
                 );
-                return _cachedServiceAccount;
+
+                return cachedServiceAccount;
             }
         }
-    } catch (err) {
-        console.warn(
-            '[Push] Failed to parse Firebase service account:',
-            err.message
-        );
+    } catch (error) {
+        console.error('[Push] Service account error:', error.message);
     }
 
-    _cachedServiceAccount = false;
+    cachedServiceAccount = false;
     return false;
 }
 
-async function getFcmAccessToken(sa) {
+async function getFcmAccessToken(account) {
     const now = Math.floor(Date.now() / 1000);
 
-    if (_cachedAccessToken && now < _cachedTokenExpiry - 60) {
-        return _cachedAccessToken;
+    if (cachedAccessToken && now < cachedTokenExpiry - 60) {
+        return cachedAccessToken;
     }
 
     const header = Buffer.from(
@@ -98,7 +106,7 @@ async function getFcmAccessToken(sa) {
 
     const payload = Buffer.from(
         JSON.stringify({
-            iss: sa.client_email,
+            iss: account.client_email,
             scope: 'https://www.googleapis.com/auth/firebase.messaging',
             aud: 'https://oauth2.googleapis.com/token',
             exp: now + 3600,
@@ -111,10 +119,9 @@ async function getFcmAccessToken(sa) {
 
     signer.update(unsigned);
 
-    const signature = signer.sign(sa.private_key, 'base64url');
-    const jwt = `${unsigned}.${signature}`;
+    const jwt = `${unsigned}.${signer.sign(account.private_key, 'base64url')}`;
 
-    const res = await fetch('https://oauth2.googleapis.com/token', {
+    const response = await fetch('https://oauth2.googleapis.com/token', {
         method: 'POST',
         headers: {
             'Content-Type': 'application/x-www-form-urlencoded'
@@ -125,76 +132,60 @@ async function getFcmAccessToken(sa) {
         })
     });
 
-    const data = await res.json();
+    const result = await response.json();
 
-    if (!res.ok || !data.access_token) {
+    if (!response.ok || !result.access_token) {
         throw new Error(
-            data.error_description || data.error || 'OAuth token error'
+            result.error_description || result.error || 'Firebase OAuth failed'
         );
     }
 
-    _cachedAccessToken = data.access_token;
-    _cachedTokenExpiry = now + (Number(data.expires_in) || 3600);
+    cachedAccessToken = result.access_token;
+    cachedTokenExpiry = now + (Number(result.expires_in) || 3600);
 
-    return _cachedAccessToken;
+    return cachedAccessToken;
 }
 
 exports.registerToken = async ({
     token,
-    phone,
-    email,
     userId,
     platform
 }) => {
-    await ensureTables();
-
     const cleanToken = String(token || '').trim();
 
     if (!cleanToken) {
         throw new Error('Device FCM token is required');
     }
 
-    const normPhone = normalizePhone(phone) || null;
-    const cleanEmail = email
-        ? String(email).trim().toLowerCase()
-        : null;
+    if (!userId) {
+        throw new Error('Authenticated customer ID is required');
+    }
 
-    const cleanPlatform = String(platform || 'android')
-        .trim()
-        .toLowerCase();
+    const deviceType = String(platform || 'android').trim().toLowerCase();
 
     const existing = await DeviceToken.findOne({
-        where: { token: cleanToken }
+        where: { fcmToken: cleanToken }
     });
 
     if (existing) {
         await existing.update({
-            userId: userId ? String(userId) : existing.userId,
-            phone: normPhone || existing.phone,
-            email: cleanEmail || existing.email,
-            platform: cleanPlatform,
-            isActive: true,
-            lastSeenAt: new Date()
+            userId: String(userId),
+            deviceType,
+            isActive: true
         });
 
         return existing;
     }
 
     return DeviceToken.create({
-        token: cleanToken,
-        userId: userId ? String(userId) : null,
-        phone: normPhone,
-        email: cleanEmail,
-        platform: cleanPlatform,
-        isActive: true,
-        lastSeenAt: new Date()
+        userId: String(userId),
+        fcmToken: cleanToken,
+        deviceType,
+        isActive: true
     });
 };
 
-// Deactivate only the device token belonging to the authenticated user.
 exports.unregisterToken = async (token, userId) => {
-    await ensureTables();
-
     const cleanToken = String(token || '').trim();
 
     if (!cleanToken || !userId) return;
@@ -203,7 +194,7 @@ exports.unregisterToken = async (token, userId) => {
         { isActive: false },
         {
             where: {
-                token: cleanToken,
+                fcmToken: cleanToken,
                 userId: String(userId)
             }
         }
@@ -211,43 +202,61 @@ exports.unregisterToken = async (token, userId) => {
 };
 
 async function findTargetTokens({ phone, email, userId }) {
-    await ensureTables();
+    const hasTarget = Boolean(phone || email || userId);
 
-    const hasSpecificTarget = Boolean(phone || email || userId);
-
-    if (!hasSpecificTarget) {
+    if (!hasTarget) {
         return DeviceToken.findAll({
             where: { isActive: true }
         });
     }
 
-    const orConditions = [];
-    const variants = buildPhoneVariants(phone);
+    const userConditions = [];
 
-    if (variants.length > 0) {
-        orConditions.push({
-            phone: { [Op.in]: variants }
-        });
+    if (phone) {
+        const variants = buildPhoneVariants(phone);
+
+        if (variants.length) {
+            userConditions.push({
+                phone: { [Op.in]: variants }
+            });
+        }
     }
 
     if (email && String(email).includes('@')) {
-        orConditions.push({
-            email: { [Op.iLike]: String(email).trim() }
+        userConditions.push({
+            email: {
+                [Op.iLike]: String(email).trim()
+            }
         });
     }
 
     if (userId) {
-        orConditions.push({
-            userId: String(userId)
+        userConditions.push({
+            id: String(userId)
         });
     }
 
-    if (orConditions.length === 0) return [];
+    if (!userConditions.length) return [];
+
+    const users = await User.findAll({
+        attributes: ['id'],
+        where: {
+            [Op.or]: userConditions
+        }
+    });
+
+    const userIds = users.map(user => String(user.id));
+
+    if (userId && !userIds.includes(String(userId))) {
+        userIds.push(String(userId));
+    }
+
+    if (!userIds.length) return [];
 
     return DeviceToken.findAll({
         where: {
             isActive: true,
-            [Op.or]: orConditions
+            userId: { [Op.in]: userIds }
         }
     });
 }
@@ -261,9 +270,14 @@ exports.sendPushToTarget = async ({
     data = {}
 }) => {
     try {
-        const sa = loadServiceAccount();
+        const account = loadServiceAccount();
 
-        if (!sa || !sa.project_id || !sa.client_email || !sa.private_key) {
+        if (
+            !account ||
+            !account.project_id ||
+            !account.client_email ||
+            !account.private_key
+        ) {
             return {
                 sent: 0,
                 skipped: true,
@@ -277,29 +291,32 @@ exports.sendPushToTarget = async ({
             userId
         });
 
-        if (!tokens || tokens.length === 0) {
+        if (!tokens.length) {
             return {
                 sent: 0,
-                skipped: false,
+                totalTokens: 0,
                 reason: 'No registered device tokens'
             };
         }
 
-        const accessToken = await getFcmAccessToken(sa);
+        const accessToken = await getFcmAccessToken(account);
 
         const fcmUrl =
-            `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
+            `https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`;
+
+        const notificationTitle = String(title || 'BroomBoom Cabs');
+        const notificationBody = String(body || '');
 
         const stringData = {};
 
-        for (const [k, v] of Object.entries({
+        for (const [key, value] of Object.entries({
             ...data,
-            title: String(title || 'BroomBoom Cabs'),
-            body: String(body || ''),
+            title: notificationTitle,
+            body: notificationBody,
             click_action: 'FLUTTER_NOTIFICATION_CLICK'
         })) {
-            if (v !== undefined && v !== null) {
-                stringData[k] = String(v);
+            if (value !== undefined && value !== null) {
+                stringData[key] = String(value);
             }
         }
 
@@ -307,7 +324,7 @@ exports.sendPushToTarget = async ({
 
         for (const record of tokens) {
             try {
-                const res = await fetch(fcmUrl, {
+                const response = await fetch(fcmUrl, {
                     method: 'POST',
                     headers: {
                         Authorization: `Bearer ${accessToken}`,
@@ -315,10 +332,10 @@ exports.sendPushToTarget = async ({
                     },
                     body: JSON.stringify({
                         message: {
-                            token: record.token,
+                            token: record.fcmToken,
                             notification: {
-                                title: String(title || 'BroomBoom Cabs'),
-                                body: String(body || '')
+                                title: notificationTitle,
+                                body: notificationBody
                             },
                             data: stringData,
                             android: {
@@ -326,10 +343,10 @@ exports.sendPushToTarget = async ({
                                 notification: {
                                     channel_id: 'broomboom_high_importance',
                                     sound: 'default',
-                                    notification_priority: 'PRIORITY_MAX',
-                                    visibility: 'PUBLIC',
                                     default_sound: true,
                                     default_vibrate_timings: true,
+                                    notification_priority: 'PRIORITY_MAX',
+                                    visibility: 'PUBLIC',
                                     click_action: 'FLUTTER_NOTIFICATION_CLICK'
                                 }
                             },
@@ -348,30 +365,27 @@ exports.sendPushToTarget = async ({
                     })
                 });
 
-                if (res.ok) {
-                    sent += 1;
+                if (response.ok) {
+                    sent++;
                 } else {
-                    const errBody = await res.json().catch(() => ({}));
+                    const error = await response.json().catch(() => ({}));
 
-                    const errCode =
-                        errBody?.error?.details?.[0]?.errorCode ||
-                        errBody?.error?.status ||
-                        '';
+                    const errorCode =
+                        error?.error?.details?.[0]?.errorCode ||
+                        error?.error?.status;
 
-                    if (
-                        errCode === 'UNREGISTERED' ||
-                        errCode === 'INVALID_ARGUMENT'
-                    ) {
-                        await record.update({
-                            isActive: false
-                        }).catch(() => {});
-                    }
+                    console.warn(
+                        '[Push] FCM delivery failed:',
+                        errorCode || response.status
+                    );
+
+                    if (errorCode === 'UNREGISTERED') {
+    await record.update({ isActive: false });
+    console.log('[Push] Deactivated expired FCM token:', record.id);
+}
                 }
-            } catch (sendErr) {
-                console.warn(
-                    '[Push] Single token dispatch notice:',
-                    sendErr.message
-                );
+            } catch (error) {
+                console.warn('[Push] Token delivery error:', error.message);
             }
         }
 
@@ -379,15 +393,12 @@ exports.sendPushToTarget = async ({
             sent,
             totalTokens: tokens.length
         };
-    } catch (err) {
-        console.warn(
-            '[Push] sendPushToTarget notice:',
-            err.message
-        );
+    } catch (error) {
+        console.error('[Push] Dispatch error:', error.message);
 
         return {
             sent: 0,
-            error: err.message
+            error: error.message
         };
     }
 };
@@ -405,37 +416,39 @@ exports.createAndDispatchNotification = async ({
 }) => {
     await ensureTables();
 
-    const normPhone = targetPhone
+    const normalizedPhone = targetPhone
         ? normalizePhone(targetPhone)
         : null;
 
-    const cleanEmail = targetEmail
+    const normalizedEmail = targetEmail
         ? String(targetEmail).trim().toLowerCase()
         : null;
 
-    const notif = await Notification.create({
+    const notification = await Notification.create({
         title: String(title || 'BroomBoom Cabs').trim(),
         message: String(message || '').trim(),
         type: String(type || 'general').trim(),
-        targetPhone: normPhone,
-        targetEmail: cleanEmail,
+        targetPhone: normalizedPhone,
+        targetEmail: normalizedEmail,
         isActive: true,
         createdBy: String(createdBy || 'System')
     });
 
     exports.sendPushToTarget({
-        phone: normPhone,
-        email: cleanEmail,
+        phone: normalizedPhone,
+        email: normalizedEmail,
         userId,
-        title: notif.title,
-        body: notif.message,
+        title: notification.title,
+        body: notification.message,
         data: {
-            notificationId: notif.id,
-            type: notif.type,
-            screen: screen || notif.type,
+            notificationId: notification.id,
+            type: notification.type,
+            screen: screen || notification.type,
             bookingId: bookingId || ''
         }
-    }).catch(() => {});
+    }).catch(error => {
+        console.error('[Push] Background dispatch error:', error.message);
+    });
 
-    return notif;
+    return notification;
 };

@@ -1,4 +1,3 @@
-
 const express = require('express');
 const router = express.Router();
 
@@ -13,19 +12,20 @@ const {
 } = require('../controllers/notificationController');
 
 const { protect } = require('../middleware/authMiddleware');
+const { protectAdmin } = require('../middleware/adminAuthMiddleware');
 
 // Customer app endpoints
-router.get('/', getNotifications);
+router.get('/', protect, getNotifications);
 
-// JWT authentication required for FCM token management
+// Customer FCM token management
 router.post('/register-token', protect, registerDeviceToken);
 router.post('/unregister-token', protect, unregisterDeviceToken);
 
 // Admin notification endpoints
-router.get('/admin', getAllNotificationsAdmin);
-router.post('/', createNotification);
-router.put('/:id', updateNotification);
-router.patch('/:id', updateNotification);
-router.delete('/:id', deleteNotification);
+router.get('/admin', protectAdmin, getAllNotificationsAdmin);
+router.post('/', protectAdmin, createNotification);
+router.put('/:id', protectAdmin, updateNotification);
+router.patch('/:id', protectAdmin, updateNotification);
+router.delete('/:id', protectAdmin, deleteNotification);
 
 module.exports = router;

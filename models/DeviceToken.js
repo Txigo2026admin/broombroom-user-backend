@@ -1,3 +1,4 @@
+
 const { DataTypes } = require('sequelize');
 const { sequelize } = require('../config/db');
 const { attachMongooseCompatibility } = require('./baseModel');
@@ -11,23 +12,15 @@ const DeviceToken = sequelize.define(
             primaryKey: true
         },
         userId: {
-            type: DataTypes.STRING,
+            type: DataTypes.UUID,
             allowNull: true
         },
-        phone: {
-            type: DataTypes.STRING,
-            allowNull: true
-        },
-        email: {
-            type: DataTypes.STRING,
-            allowNull: true
-        },
-        token: {
+        fcmToken: {
             type: DataTypes.TEXT,
             allowNull: false,
             unique: true
         },
-        platform: {
+        deviceType: {
             type: DataTypes.STRING,
             allowNull: false,
             defaultValue: 'android'
@@ -36,10 +29,6 @@ const DeviceToken = sequelize.define(
             type: DataTypes.BOOLEAN,
             allowNull: false,
             defaultValue: true
-        },
-        lastSeenAt: {
-            type: DataTypes.DATE,
-            allowNull: true
         }
     },
     {

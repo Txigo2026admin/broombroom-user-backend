@@ -1,4 +1,3 @@
-
 const { Op } = require('sequelize');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
@@ -31,16 +30,24 @@ function formatNotification(n) {
     };
 }
 
-// @desc    Get active notifications for User App
+// @desc    Get active notifications for authenticated customer
 // @route   GET /api/notifications
 exports.getNotifications = async (req, res) => {
     try {
         await ensureTable();
 
-        const phone = normalizePhoneDigits(
-            req.query.phone || req.query.mobile || ''
-        );
-        const email = String(req.query.email || '').trim().toLowerCase();
+        // Get customer identity from verified JWT
+        const user = await User.findByPk(req.user.id);
+
+        if (!user) {
+            return res.status(404).json({
+                success: false,
+                message: 'Customer not found'
+            });
+        }
+
+        const phone = normalizePhoneDigits(user.phone || user.mobile || '');
+        const email = String(user.email || '').trim().toLowerCase();
 
         const targetFilters = [
             {
@@ -96,6 +103,7 @@ exports.getNotifications = async (req, res) => {
             notifications,
             data: notifications
         });
+
     } catch (error) {
         console.error('Get notifications error:', error);
 
