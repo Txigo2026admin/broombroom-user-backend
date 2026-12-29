@@ -1,5 +1,7 @@
+
 const express = require('express');
 const router = express.Router();
+
 const {
     getNotifications,
     getAllNotificationsAdmin,
@@ -10,12 +12,16 @@ const {
     unregisterDeviceToken
 } = require('../controllers/notificationController');
 
-// User app endpoints
-router.get('/', getNotifications);
-router.post('/register-token', registerDeviceToken);
-router.post('/unregister-token', unregisterDeviceToken);
+const { protect } = require('../middleware/authMiddleware');
 
-// Admin endpoints
+// Customer app endpoints
+router.get('/', getNotifications);
+
+// JWT authentication required for FCM token management
+router.post('/register-token', protect, registerDeviceToken);
+router.post('/unregister-token', protect, unregisterDeviceToken);
+
+// Admin notification endpoints
 router.get('/admin', getAllNotificationsAdmin);
 router.post('/', createNotification);
 router.put('/:id', updateNotification);
