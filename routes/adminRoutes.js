@@ -29,7 +29,8 @@ const {
     getAllNotificationsAdmin,
     createNotification,
     updateNotification,
-    deleteNotification
+    deleteNotification,
+    getNotificationActionsAdmin
 } = require('../controllers/notificationController');
 const {
     getAllPackagesAdmin,
@@ -58,6 +59,7 @@ router.delete('/reviews/:id', deleteReviewAdmin);
 
 // Admin Notification Management Endpoints
 router.get('/notifications', getAllNotificationsAdmin);
+router.get('/notifications/:id/actions', getNotificationActionsAdmin);
 router.post('/notifications', createNotification);
 router.patch('/notifications/:id', updateNotification);
 router.put('/notifications/:id', updateNotification);

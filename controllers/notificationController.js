@@ -1,5 +1,6 @@
 const { Op } = require('sequelize');
 const Notification = require('../models/Notification');
+const NotificationReceipt = require('../models/NotificationReceipt');
 const User = require('../models/User');
 const pushNotificationService = require('../services/pushNotificationService');
 
@@ -8,6 +9,7 @@ let _tableSynced = false;
 async function ensureTable() {
     if (_tableSynced) return;
     await Notification.sync();
+    await NotificationReceipt.sync();
     _tableSynced = true;
 }
 
@@ -16,9 +18,29 @@ function normalizePhoneDigits(raw) {
     return digits.length >= 10 ? digits.slice(-10) : digits;
 }
 
-function formatNotification(n) {
+function formatNotification(n, receipts = []) {
     const plain = typeof n.toJSON === 'function' ? n.toJSON() : { ...n };
     const msg = (plain.message || '').toString().trim();
+    const formattedActions = Array.isArray(receipts)
+        ? receipts.map((r) => {
+              const rp = typeof r.toJSON === 'function' ? r.toJSON() : { ...r };
+              return {
+                  id: rp.id,
+                  userId: rp.userId || null,
+                  userName: rp.userName || null,
+                  userPhone: rp.userPhone,
+                  action: rp.action || 'SEEN',
+                  seenAt: rp.seenAt || rp.createdAt || null,
+                  clickedAt: rp.clickedAt || null,
+                  lastActionAt: rp.lastActionAt || rp.updatedAt || rp.createdAt,
+                  actionCount: rp.actionCount || 1,
+              };
+          })
+        : [];
+    const seenCount = formattedActions.length;
+    const clickedCount = formattedActions.filter(
+        (a) => Boolean(a.clickedAt) || ['CLICKED', 'OPENED'].includes(String(a.action || '').toUpperCase())
+    ).length;
 
     return {
         ...plain,
@@ -26,7 +48,10 @@ function formatNotification(n) {
         description: msg,
         message: msg,
         targetType:
-            (plain.targetPhone || plain.targetEmail) ? 'user' : 'all'
+            (plain.targetPhone || plain.targetEmail) ? 'user' : 'all',
+        seenCount,
+        clickedCount,
+        actions: formattedActions,
     };
 }
 
@@ -114,17 +139,31 @@ exports.getNotifications = async (req, res) => {
     }
 };
 
-// @desc    Get all notifications for Admin Panel
-// @route   GET /api/notifications/admin
+// @desc    Get all notifications for Admin Panel (with user seen/action receipts)
+// @route   GET /api/notifications/admin  |  GET /api/admin/notifications
 exports.getAllNotificationsAdmin = async (req, res) => {
     try {
         await ensureTable();
 
-        const rows = await Notification.findAll({
-            order: [['createdAt', 'DESC']]
-        });
+        const [rows, allReceipts] = await Promise.all([
+            Notification.findAll({
+                order: [['createdAt', 'DESC']]
+            }),
+            NotificationReceipt.findAll({
+                order: [['lastActionAt', 'DESC']]
+            })
+        ]);
 
-        const notifications = rows.map(formatNotification);
+        const receiptsByNotif = new Map();
+        for (const r of allReceipts) {
+            const key = String(r.notificationId);
+            if (!receiptsByNotif.has(key)) receiptsByNotif.set(key, []);
+            receiptsByNotif.get(key).push(r);
+        }
+
+        const notifications = rows.map((n) =>
+            formatNotification(n, receiptsByNotif.get(String(n.id)) || [])
+        );
 
         return res.status(200).json({
             success: true,
@@ -137,6 +176,116 @@ exports.getAllNotificationsAdmin = async (req, res) => {
         return res.status(500).json({
             success: false,
             message: 'Failed to fetch notifications'
+        });
+    }
+};
+
+// @desc    Track customer seen / click action on in-app notification
+// @route   POST /api/notifications/track  |  POST /api/notifications/:id/action
+exports.trackNotificationAction = async (req, res) => {
+    try {
+        await ensureTable();
+        const user = await User.findByPk(req.user.id);
+        if (!user) {
+            return res.status(404).json({ success: false, message: 'Customer not found' });
+        }
+
+        const rawIds = [];
+        if (req.params?.id) rawIds.push(req.params.id);
+        if (req.body?.notificationId) rawIds.push(req.body.notificationId);
+        if (Array.isArray(req.body?.notificationIds)) {
+            rawIds.push(...req.body.notificationIds);
+        }
+
+        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const notificationIds = Array.from(
+            new Set(rawIds.map((id) => String(id || '').trim()).filter((id) => uuidRegex.test(id)))
+        );
+
+        if (notificationIds.length === 0) {
+            return res.status(200).json({ success: true, tracked: 0 });
+        }
+
+        const actionUpper = String(req.body?.action || 'SEEN').trim().toUpperCase();
+        const isClick = actionUpper === 'CLICKED' || actionUpper === 'OPENED';
+        const userPhone = normalizePhoneDigits(user.phone || user.mobile || '') || String(user.id);
+        const userName = (user.name || '').trim() || null;
+        const now = new Date();
+
+        let tracked = 0;
+        for (const notifId of notificationIds) {
+            const existing = await NotificationReceipt.findOne({
+                where: { notificationId: notifId, userPhone },
+            });
+
+            if (existing) {
+                const updates = {
+                    lastActionAt: now,
+                    actionCount: (existing.actionCount || 1) + 1,
+                };
+                if (userName && !existing.userName) updates.userName = userName;
+                if (user.id && !existing.userId) updates.userId = user.id;
+                if (!existing.seenAt) updates.seenAt = now;
+                if (isClick) {
+                    updates.action = actionUpper;
+                    updates.clickedAt = existing.clickedAt || now;
+                }
+                await existing.update(updates);
+            } else {
+                await NotificationReceipt.create({
+                    notificationId: notifId,
+                    userId: user.id || null,
+                    userName,
+                    userPhone,
+                    action: isClick ? actionUpper : 'SEEN',
+                    seenAt: now,
+                    clickedAt: isClick ? now : null,
+                    lastActionAt: now,
+                    actionCount: 1,
+                });
+            }
+            tracked++;
+        }
+
+        return res.status(200).json({ success: true, tracked });
+    } catch (error) {
+        console.error('Track notification action error:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to track notification activity',
+        });
+    }
+};
+
+// @desc    Get user actions/seen receipts for a specific notification (Admin)
+// @route   GET /api/admin/notifications/:id/actions  |  GET /api/notifications/:id/actions
+exports.getNotificationActionsAdmin = async (req, res) => {
+    try {
+        await ensureTable();
+        const rows = await NotificationReceipt.findAll({
+            where: { notificationId: req.params.id },
+            order: [['lastActionAt', 'DESC']],
+        });
+        const actions = rows.map((r) => {
+            const rp = typeof r.toJSON === 'function' ? r.toJSON() : { ...r };
+            return {
+                id: rp.id,
+                userId: rp.userId || null,
+                userName: rp.userName || null,
+                userPhone: rp.userPhone,
+                action: rp.action || 'SEEN',
+                seenAt: rp.seenAt || rp.createdAt || null,
+                clickedAt: rp.clickedAt || null,
+                lastActionAt: rp.lastActionAt || rp.updatedAt || rp.createdAt,
+                actionCount: rp.actionCount || 1,
+            };
+        });
+        return res.status(200).json({ success: true, count: actions.length, actions });
+    } catch (error) {
+        console.error('Get notification actions error:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to fetch notification actions',
         });
     }
 };
@@ -166,8 +315,9 @@ exports.createNotification = async (req, res) => {
             });
         }
 
+        const rawTargetType = String(body.targetType || '').toLowerCase();
         const isAllTarget =
-            String(body.targetType || '').toLowerCase() === 'all';
+            rawTargetType === 'all' || rawTargetType === 'all_users';
 
         const targetPhone =
             !isAllTarget && body.targetPhone
